@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Encryption Vulnerability Comparison Report</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.5.0/github-markdown.min.css">
+<style>
+    body {
+        box-sizing: border-box;
+        min-width: 200px;
+        max-width: 980px;
+        margin: 0 auto;
+        padding: 45px;
+    }
+    .markdown-body table {
+        display: table;
+        width: 100%;
+    }
+    @media (max-width: 767px) {
+        body {
+            padding: 15px;
+        }
+    }
+</style>
+</head>
+<body class="markdown-body">
+<h1>Encryption Vulnerability Comparison Report (Final)</h1>
+<h2>SB Collect — Four Formats, Four Levels of Security</h2>
+<blockquote>
+<p>This report is based on practical, hands-on binary forensic analysis of four files containing the exact same PDF content, each protected with a password using a different tool/format.</p>
+</blockquote>
+<hr />
+<h2>Files Analyzed</h2>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>File</th>
+<th>Created With</th>
+<th>Encryption</th>
+<th>Size</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>SB Collect_protected.pdf</code></td>
+<td>WinRAR (PDF export)</td>
+<td>RC4-128, Revision 3</td>
+<td>142,363 bytes</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>SB Collect-protected (Adobe).pdf</code></td>
+<td>Adobe Official Website</td>
+<td>AES-128, Revision 4</td>
+<td>132,468 bytes</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>SB Collect.zip</code></td>
+<td>WinRAR (ZIP format)</td>
+<td>WinZip AES-256, AE-2</td>
+<td>124,990 bytes</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>SB Collect.rar</code></td>
+<td>WinRAR (RAR5 format)</td>
+<td>RAR5 AES-256</td>
+<td>124,562 bytes</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>1. WinRAR PDF — RC4-128, Revision 3</h2>
+<blockquote>
+<p><strong>[CAUTION]</strong>
+<strong>THE WEAKEST.</strong> Both the cipher and the KDF are broken.</p>
+</blockquote>
+<h3>What the binary revealed:</h3>
+<pre><code>PDF Version:  1.4
+/V:           2       (RC4 encryption)
+/R:           3       (Revision 3 KDF)
+/Length:      128     (128-bit key)
+Cipher:       RC4-128
+KDF:          ~50 rounds of MD5
+</code></pre>
+<h3>Why it is catastrophically weak:</h3>
+<p><strong>The Cipher — RC4 — is mathematically broken.</strong> RC4 is a stream cipher from 1987. It generates a pseudo-random byte stream that it XORs with your data. In theory, this should work fine. In practice, researchers discovered statistical biases in RC4's output — certain byte positions are predictably non-random. Every major security standard (TLS 1.3, NIST, PCI-DSS) has formally <strong>banned</strong> RC4 because of these biases.</p>
+<p><strong>The KDF — ~50 rounds of MD5 — is trivial.</strong> MD5 was designed in 1991 to be a <em>fast</em> hashing algorithm for verifying file integrity. It was never intended to slow down password guessing. Running it only ~50 times is essentially doing nothing. A modern GPU (RTX 4090) can compute approximately <strong>10 billion raw MD5 hashes per second</strong>. With 50 rounds of overhead, that still allows roughly <strong>200 million password tests per second</strong>.</p>
+<p><strong>The password hashes (/U and /O) are in plaintext.</strong> The 32-byte Owner hash and User hash sit unprotected inside the PDF at known offsets. An attacker reads them directly from the file and attacks them offline without ever opening the PDF.</p>
+<p><strong>Permissions:</strong> All permissions are allowed (print, modify, copy, annotate). The only protection is the open password, guarded by the weakest possible cryptography.</p>
+<h3>Attack speed: <strong>~200,000,000 passwords/second</strong> (single RTX 4090)</h3>
+<hr />
+<h2>2. Adobe PDF — AES-128, Revision 4 (AESV2)</h2>
+<blockquote>
+<p><strong>[WARNING]</strong>
+The cipher is strong. But the KDF is still dangerously weak.</p>
+</blockquote>
+<h3>What the binary revealed:</h3>
+<pre><code>PDF Version:  1.6
+/V:           4       (AES encryption)
+/R:           4       (Revision 4 KDF)
+/Length:      128     (128-bit key)
+/CFM:         AESV2   (AES-128-CBC crypt filter)
+/StmF:        StdCF   (Standard Crypt Filter for streams)
+/StrF:        StdCF   (Standard Crypt Filter for strings)
+/P:           -3392   (Restrictive permissions)
+</code></pre>
+<h3>The Exposed Password Hashes (extracted from binary):</h3>
+<pre><code>/O (Owner Hash):  129a87dca0150530a49f0eddcba4eafdc9d0c03511...
+                  32 bytes, at offset 0x035C, IN PLAINTEXT
+
+/U (User Hash):   fba69ea233a3c7da0225dc5c721d553ed100000000...
+                  32 bytes, at offset 0x03A8, IN PLAINTEXT
+</code></pre>
+<h3>Why it is significantly better than RC4, but still weak:</h3>
+<p><strong>The Cipher — AES-128-CBC — is genuinely strong.</strong> Adobe upgraded from RC4 to AES-128 starting with PDF 1.6. AES (Advanced Encryption Standard) has withstood over 20 years of cryptanalysis and remains unbroken. This is a real, modern, trustworthy cipher. The data itself, once encrypted, cannot be recovered without the correct key.</p>
+<p><strong>The KDF — still ~50 rounds of MD5 — is the fatal weakness.</strong> Here is the critical insight: <em>it doesn't matter how strong your cipher is if the password-to-key conversion is fast.</em> Adobe upgraded the cipher from RC4 to AES, but they <strong>did not upgrade the KDF</strong>. Revision 4 still uses the same ~50-round MD5-based key derivation that Revision 3 used. This means an attacker can test passwords at essentially the same blazing speed.</p>
+<p>Think of it this way: Adobe replaced the safe's lock with a titanium deadbolt (AES-128), but left the same flimsy wooden doorframe around it (MD5 KDF). The attacker doesn't pick the lock — they kick down the frame.</p>
+<p><strong>The /O and /U hashes are still in plaintext.</strong> Just like the RC4 PDF, the 32-byte Owner and User password hashes sit exposed at known offsets. I extracted them directly from the binary at offsets <code>0x035C</code> and <code>0x03A8</code>. An attacker reads these bytes and attacks them offline.</p>
+<p><strong>Permissions are maximally restrictive.</strong> Adobe set <code>/P = -3392</code>, which denies printing, modification, copying, annotation, form filling, assembly, and high-res printing. Only screen-reader accessibility is allowed. This is better practice than the WinRAR PDF, but it only matters if the attacker can't crack the password — and with this KDF, they can.</p>
+<h3>Attack speed: <strong>~200,000,000 passwords/second</strong> (single RTX 4090)</h3>
+<blockquote>
+<p><strong>[IMPORTANT]</strong>
+Despite using AES-128 (a strong cipher), the Adobe PDF cracks at roughly the <strong>same speed</strong> as the RC4 PDF because the bottleneck is the KDF, not the cipher. The attacker never needs to run AES decryption during the guessing phase — they just run MD5 50 times and compare the result to the exposed /U hash.</p>
+</blockquote>
+<hr />
+<h2>3. ZIP — WinZip AES-256, AE-2</h2>
+<blockquote>
+<p><strong>[WARNING]</strong>
+Strong cipher, moderate KDF, but a structural shortcut (PVV) accelerates attacks.</p>
+</blockquote>
+<h3>What the binary revealed:</h3>
+<pre><code>Compression Method:  99 (AE-x WinZip AES)
+Vendor Version:      AE-2
+AES Key Size:        256-bit
+Salt (16 bytes):     d70ad302513b29a3858dd81042a97aa7
+PVV (2 bytes):       650c
+Actual Compression:  Deflate
+</code></pre>
+<h3>Why it is better than both PDFs, but still architecturally flawed:</h3>
+<p><strong>The Cipher — AES-256 — is the gold standard.</strong> 256-bit AES is used by militaries and governments worldwide. The encrypted data is untouchable.</p>
+<p><strong>The KDF — 1,000 rounds of PBKDF2-HMAC-SHA1 — is a real improvement.</strong> Unlike the PDFs' pathetic ~50 rounds of MD5, the ZIP format runs 1,000 rounds of a proper key-stretching function (PBKDF2) using HMAC-SHA1. This is approximately <strong>20× slower</strong> per guess than the PDF's MD5-based KDF. However, 1,000 rounds is still considered dangerously low by modern standards (NIST recommends at least 600,000 rounds for PBKDF2 as of 2023).</p>
+<p><strong>The 2-Byte PVV — the architectural flaw.</strong> The WinZip AES standard stores a 2-byte Password Verification Value (<code>0x650C</code>) in the file header. For every password guess, the attacker:
+1. Runs 1,000 PBKDF2 rounds
+2. Checks if the last 2 derived bytes equal <code>0x650C</code>
+3. If no match → <strong>instant rejection, no AES decryption needed</strong></p>
+<p>This rejects 65,534 out of 65,536 wrong guesses (~99.997%) at near-zero cost after the KDF step. The attacker never initializes an AES cipher for wrong passwords.</p>
+<h3>Attack speed: <strong>~1,000,000 passwords/second</strong> (single RTX 4090)</h3>
+<hr />
+<h2>4. RAR5 — AES-256, Encrypted Headers</h2>
+<blockquote>
+<p><strong>[TIP]</strong>
+<strong>THE STRONGEST.</strong> No shortcuts, no exposed metadata, maximum KDF rounds.</p>
+</blockquote>
+<h3>What the binary revealed:</h3>
+<pre><code>Signature:     RAR5 confirmed
+File Flags:    0x0004 (Encrypted: True)
+File Name:     ENCRYPTED (unreadable)
+Extra Area:    ENCRYPTED (unparseable)
+Salt:          NOT VISIBLE
+IV:            NOT VISIBLE
+KDF Params:    NOT VISIBLE
+</code></pre>
+<h3>Why it is practically unbreakable:</h3>
+<p><strong>The Cipher — AES-256 — same as ZIP.</strong> Both use the same unbreakable cipher.</p>
+<p><strong>The KDF — 32,768 rounds of PBKDF2-HMAC-SHA256 — is the key difference.</strong> RAR5 runs <strong>32,768 rounds</strong> (32× more than ZIP) using <strong>SHA-256</strong> (a heavier algorithm than SHA-1, approximately 40% slower per round). Combined, every single password guess takes roughly <strong>46× longer</strong> than a ZIP guess.</p>
+<p><strong>No PVV shortcut.</strong> There is no cheap verification value. Every password guess requires the full 32,768-round PBKDF2 derivation <strong>AND</strong> an actual AES decryption attempt <strong>AND</strong> a structural check of the decrypted data. There is no shortcut to reject wrong passwords cheaply.</p>
+<p><strong>Total metadata blackout.</strong> With "Encrypt file names" enabled (which you did), the salt, IV, KDF parameters, file names, and file sizes are all encrypted. An attacker looking at the binary sees nothing useful. They cannot even confirm what type of file is inside.</p>
+<h3>Attack speed: <strong>~30,000–50,000 passwords/second</strong> (single RTX 4090)</h3>
+<hr />
+<h2>The Complete Comparison</h2>
+<table>
+<thead>
+<tr>
+<th>Property</th>
+<th>PDF (RC4-128)</th>
+<th>Adobe PDF (AES-128)</th>
+<th>ZIP (AES-256)</th>
+<th>RAR5 (AES-256)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Cipher</strong></td>
+<td>❌ RC4 (broken)</td>
+<td>✅ AES-128</td>
+<td>✅ AES-256</td>
+<td>✅ AES-256</td>
+</tr>
+<tr>
+<td><strong>KDF Algorithm</strong></td>
+<td>MD5</td>
+<td>MD5</td>
+<td>HMAC-SHA1</td>
+<td>HMAC-SHA256</td>
+</tr>
+<tr>
+<td><strong>KDF Rounds</strong></td>
+<td><strong>~50</strong></td>
+<td><strong>~50</strong></td>
+<td><strong>1,000</strong></td>
+<td><strong>32,768</strong></td>
+</tr>
+<tr>
+<td><strong>Password Hash Exposed?</strong></td>
+<td>❌ YES (32-byte /U)</td>
+<td>❌ YES (32-byte /U)</td>
+<td>❌ YES (2-byte PVV)</td>
+<td>✅ NO</td>
+</tr>
+<tr>
+<td><strong>Salt Exposed?</strong></td>
+<td>❌ YES</td>
+<td>❌ YES</td>
+<td>❌ YES</td>
+<td>✅ NO</td>
+</tr>
+<tr>
+<td><strong>File Names Visible?</strong></td>
+<td>N/A</td>
+<td>N/A</td>
+<td>❌ YES</td>
+<td>✅ NO</td>
+</tr>
+<tr>
+<td><strong>Fast Rejection Shortcut?</strong></td>
+<td>❌ YES</td>
+<td>❌ YES</td>
+<td>❌ YES</td>
+<td>✅ NO</td>
+</tr>
+<tr>
+<td><strong>GPU Crack Speed</strong></td>
+<td>~200M pw/s</td>
+<td>~200M pw/s</td>
+<td>~1M pw/s</td>
+<td>~30-50K pw/s</td>
+</tr>
+<tr>
+<td><strong>8-char alphanumeric</strong></td>
+<td><strong>&lt; 1 hour</strong></td>
+<td><strong>&lt; 1 hour</strong></td>
+<td><strong>1–2 days</strong></td>
+<td><strong>4–6 years</strong></td>
+</tr>
+<tr>
+<td><strong>Relative Difficulty</strong></td>
+<td><strong>1×</strong></td>
+<td><strong>1×</strong></td>
+<td><strong>~200×</strong></td>
+<td><strong>~4,000–6,000×</strong></td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2>The Key Insight: Cipher vs Architecture</h2>
+<p>The most important lesson from this analysis is:</p>
+<blockquote>
+<p><strong>A strong cipher alone does NOT make a file secure.</strong></p>
+</blockquote>
+<p>The Adobe PDF proves this perfectly. It uses <strong>AES-128</strong> — a genuinely strong, unbroken cipher — but it cracks at the <strong>exact same speed</strong> as the RC4 PDF because the KDF (the password-to-key conversion) is identically weak in both. The attacker never attacks AES. They attack the 50-round MD5 doorframe holding the AES deadbolt in place.</p>
+<p>Security is a <strong>chain</strong>, and the chain is only as strong as its weakest link:</p>
+<pre><code>Password → [KDF] → Key → [Cipher] → Encrypted Data
+
+   PDF:     50× MD5        RC4/AES     ← KDF is the weak link
+   ZIP:     1000× SHA1     AES-256     ← KDF + PVV is the weak link  
+   RAR5:    32768× SHA256  AES-256     ← No weak link
+</code></pre>
+<hr />
+<h2>Final Ranking</h2>
+<pre><code>WEAKEST ◄───────────────────────────────────────────────────────► STRONGEST
+
+ PDF (RC4)      Adobe PDF (AES-128)     ZIP (AES-256)        RAR5 (AES-256)
+ ┌────────┐     ┌────────────────┐      ┌────────────┐      ┌─────────────┐
+ │Broken  │     │Strong cipher   │      │Strongest   │      │Strongest    │
+ │cipher  │     │BUT              │      │cipher      │      │cipher       │
+ │+       │     │same broken     │      │+           │      │+            │
+ │50× MD5 │     │50× MD5 KDF    │      │1,000× SHA1 │      │32,768× SHA256│
+ │+       │     │+               │      │+           │      │+            │
+ │Exposed │     │Exposed         │      │2-byte PVV  │      │No shortcuts │
+ │hashes  │     │hashes          │      │shortcut    │      │+            │
+ └────────┘     └────────────────┘      └────────────┘      │Encrypted    │
+  &lt; 1 hour        &lt; 1 hour               1-2 days           │metadata     │
+                                                             └─────────────┘
+  ~200M pw/s      ~200M pw/s             ~1M pw/s             4-6 years
+                                                              ~30-50K pw/s
+</code></pre>
+<blockquote>
+<p><strong>[IMPORTANT]</strong>
+<strong>Adobe's PDF encryption (AES-128, Revision 4) is a textbook example of how upgrading the cipher without upgrading the KDF provides zero additional security.</strong> Both PDFs crack at ~200 million passwords/second despite one using a broken cipher (RC4) and the other using a strong one (AES-128). The bottleneck is always the KDF.</p>
+<p>If you must protect sensitive files with a password, <strong>RAR5 with "Encrypt file names" is the only format in this comparison that provides genuine, modern security.</strong></p>
+</blockquote>
+</body>
+</html>
